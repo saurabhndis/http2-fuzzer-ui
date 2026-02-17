@@ -1,0 +1,30 @@
+{
+  "name": "http2-fuzzer-ui",
+  "version": "1.0.0",
+  "description": "",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "build": {
+    "appId": "com.gemini.http2fuzzer",
+    "productName": "HTTP2FuzzerUI",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "**/*",
+      "../http2-fuzzer-core/**/*"
+    ]
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "electron": "^40.4.1",
+    "electron-builder": "^26.7.0"
+  }
+}
