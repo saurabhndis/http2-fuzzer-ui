@@ -6,7 +6,7 @@ const { hideBin } = require('yargs/helpers');
 const HTTP2Server = require('./lib/http2_server');
 const HTTP2Client = require('./lib/http2_client');
 const { fuzzClientTls } = require('./lib/tls_fuzzer');
-const { rapidResetAttack, continuationFlood, settingsFlood, pingFlood, emptyFramesFlood, ignoreMaxConcurrentStreams, erraticWindowUpdate, protocolViolation } = require('./lib/cve_scenarios');
+const { rapidResetAttack, continuationFlood, settingsFlood, pingFlood, emptyFramesFlood, ignoreMaxConcurrentStreams, erraticWindowUpdate, protocolViolation, hpackBomb, invalidHeader, invalidFrameSize, paddingFuzz, priorityFuzz, flowControlFuzz } = require('./lib/cve_scenarios');
 const Reporter = require('./lib/reporter');
 const { testTcpConnection, testHttpsConnection } = require('./lib/network_utils');
 
@@ -65,7 +65,7 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
         output('crash', crash);
     };
 
-    reporter.logProgress(`\n--- Starting Fuzzing Campaign against ${targetHost}:${targetPort} ---`);
+    reporter.logProgress(`\n--- Starting Fuzzing Campaign against ${targetHost}:${targetPort} (${options.useTls ? 'TLS' : 'cleartext'}) ---`);
 
     // --- Ping Tests ---
     if (options.runPingTest) {
@@ -96,32 +96,34 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
         }
 
         // HTTPS Ping
-        const httpsPingTestName = 'HTTPS (TLS with ALPN h2) Ping';
-        let httpsConnected = false;
-        try {
-            httpsConnected = await testHttpsConnection(targetHost, targetPort, pingTimeout);
-            reporter.addTestCase({
-                name: httpsPingTestName,
-                category: 'Ping Test',
-                success: httpsConnected,
-                expectedOutcome: 'CONNECTED',
-                actualOutcome: httpsConnected ? 'CONNECTED' : 'FAILED_CONNECTION',
-                details: `Attempted HTTPS connection to ${targetHost}:${targetPort} with ALPN h2 and ${pingTimeout}ms timeout.`
-            });
-        } catch (e) {
-            reporter.addCrash({
-                type: 'FUZZER_CRASH',
-                testName: httpsPingTestName,
-                error: e,
-                target: 'fuzzer-client',
-                error_message: e.message
-            });
+        if (options.useTls) {
+            const httpsPingTestName = 'HTTPS (TLS with ALPN h2) Ping';
+            let httpsConnected = false;
+            try {
+                httpsConnected = await testHttpsConnection(targetHost, targetPort, pingTimeout);
+                reporter.addTestCase({
+                    name: httpsPingTestName,
+                    category: 'Ping Test',
+                    success: httpsConnected,
+                    expectedOutcome: 'CONNECTED',
+                    actualOutcome: httpsConnected ? 'CONNECTED' : 'FAILED_CONNECTION',
+                    details: `Attempted HTTPS connection to ${targetHost}:${targetPort} with ALPN h2 and ${pingTimeout}ms timeout.`
+                });
+            } catch (e) {
+                reporter.addCrash({
+                    type: 'FUZZER_CRASH',
+                    testName: httpsPingTestName,
+                    error: e,
+                    target: 'fuzzer-client',
+                    error_message: e.message
+                });
+            }
         }
     }
 
 
     // --- TLS Fuzzing ---
-    if (options.runTlsFuzz) {
+    if (options.runTlsFuzz && options.useTls) {
         reporter.logProgress('\nRunning TLS Fuzzing...');
         // Pass the custom logger to fuzzClientTls
         const tlsResults = await fuzzClientTls(targetHost, targetPort, { rejectUnauthorized: false }, customLogger);
@@ -163,7 +165,7 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
         try {
             reporter.logProgress(`\nRunning ${rapidResetTestName}...`);
             // Pass the custom logger to rapidResetAttack
-            const rapidResetSuccess = await rapidResetAttack(targetHost, targetPort, options.rapidResetCount, { rejectUnauthorized: false }, customLogger);
+            const rapidResetSuccess = await rapidResetAttack(targetHost, targetPort, options.rapidResetCount, options.useTls, { rejectUnauthorized: false });
             
             reporter.addTestCase({
                 name: rapidResetTestName,
@@ -197,7 +199,7 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
         try {
             reporter.logProgress(`\nRunning ${continuationFloodTestName}...`);
             // Pass the custom logger to continuationFlood
-            const continuationFloodSuccess = await continuationFlood(targetHost, targetPort, options.continuationCount, { rejectUnauthorized: false }, customLogger);
+            const continuationFloodSuccess = await continuationFlood(targetHost, targetPort, options.continuationCount, options.useTls, { rejectUnauthorized: false });
             
             reporter.addTestCase({
                 name: continuationFloodTestName,
@@ -230,7 +232,7 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
         const settingsFloodTestName = 'SETTINGS Flood';
         try {
             reporter.logProgress(`\nRunning ${settingsFloodTestName}...`);
-            const settingsFloodSuccess = await settingsFlood(targetHost, targetPort, options.settingsFloodCount, { rejectUnauthorized: false }, customLogger);
+            const settingsFloodSuccess = await settingsFlood(targetHost, targetPort, options.settingsFloodCount, options.useTls, { rejectUnauthorized: false });
             
             reporter.addTestCase({
                 name: settingsFloodTestName,
@@ -263,7 +265,7 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
         const pingFloodTestName = 'PING Flood';
         try {
             reporter.logProgress(`\nRunning ${pingFloodTestName}...`);
-            const pingFloodSuccess = await pingFlood(targetHost, targetPort, options.pingFloodCount, { rejectUnauthorized: false }, customLogger);
+            const pingFloodSuccess = await pingFlood(targetHost, targetPort, options.pingFloodCount, options.useTls, { rejectUnauthorized: false });
             
             reporter.addTestCase({
                 name: pingFloodTestName,
@@ -297,7 +299,7 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
         const emptyFramesFloodTestName = 'Empty Frames Flood';
         try {
             reporter.logProgress(`\nRunning ${emptyFramesFloodTestName}...`);
-            const emptyFramesFloodSuccess = await emptyFramesFlood(targetHost, targetPort, options.emptyFramesFloodCount, { rejectUnauthorized: false }, customLogger);
+            const emptyFramesFloodSuccess = await emptyFramesFlood(targetHost, targetPort, options.emptyFramesFloodCount, options.useTls, { rejectUnauthorized: false });
 
             reporter.addTestCase({
                 name: emptyFramesFloodTestName,
@@ -331,7 +333,7 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
         const ignoreMaxConcurrentStreamsTestName = 'Ignore Max Concurrent Streams';
         try {
             reporter.logProgress(`\nRunning ${ignoreMaxConcurrentStreamsTestName}...`);
-            const ignoreMaxConcurrentStreamsSuccess = await ignoreMaxConcurrentStreams(targetHost, targetPort, { rejectUnauthorized: false }, customLogger);
+            const ignoreMaxConcurrentStreamsSuccess = await ignoreMaxConcurrentStreams(targetHost, targetPort, options.useTls, { rejectUnauthorized: false });
 
             reporter.addTestCase({
                 name: ignoreMaxConcurrentStreamsTestName,
@@ -365,7 +367,7 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
         const erraticWindowUpdateTestName = 'Erratic WINDOW_UPDATE';
         try {
             reporter.logProgress(`\nRunning ${erraticWindowUpdateTestName}...`);
-            const erraticWindowUpdateSuccess = await erraticWindowUpdate(targetHost, targetPort, { rejectUnauthorized: false }, customLogger);
+            const erraticWindowUpdateSuccess = await erraticWindowUpdate(targetHost, targetPort, options.useTls, { rejectUnauthorized: false });
 
             reporter.addTestCase({
                 name: erraticWindowUpdateTestName,
@@ -399,7 +401,7 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
         const protocolViolationTestName = 'Protocol Violation';
         try {
             reporter.logProgress(`\nRunning ${protocolViolationTestName}...`);
-            const protocolViolationSuccess = await protocolViolation(targetHost, targetPort, { rejectUnauthorized: false }, customLogger);
+            const protocolViolationSuccess = await protocolViolation(targetHost, targetPort, options.useTls, { rejectUnauthorized: false });
 
             reporter.addTestCase({
                 name: protocolViolationTestName,
@@ -428,6 +430,210 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
             });
             reporter.logProgress(`[ERROR] ${protocolViolationTestName} failed: ${e.message}`);
         }
+
+        // HPACK Bomb
+        const hpackBombTestName = 'HPACK Bomb';
+        try {
+            reporter.logProgress(`\nRunning ${hpackBombTestName}...`);
+            const hpackBombSuccess = await hpackBomb(targetHost, targetPort, options.useTls, { rejectUnauthorized: false });
+
+            reporter.addTestCase({
+                name: hpackBombTestName,
+                category: 'CVE Fuzz',
+                success: hpackBombSuccess,
+                expectedOutcome: 'TARGET_BEHAVIOR_AFFECTED',
+                actualOutcome: 'UNKNOWN (Requires target monitoring)',
+                details: `Sent a HEADERS frame with a large number of unique headers.`
+            });
+
+            if (!hpackBombSuccess) {
+                reporter.addAnomaly({
+                    type: 'CVE_ATTACK_FAILED_CLIENT_SIDE',
+                    testName: hpackBombTestName,
+                    description: 'The HPACK Bomb attack did not complete successfully from the client perspective.'
+                });
+            }
+        }
+        catch (e) {
+            reporter.addCrash({
+                type: 'FUZZER_CRASH',
+                testName: hpackBombTestName,
+                error: e,
+                target: 'fuzzer-client',
+                error_message: e.message
+            });
+            reporter.logProgress(`[ERROR] ${hpackBombTestName} failed: ${e.message}`);
+        }
+
+        // Invalid Header
+        const invalidHeaderTestName = 'Invalid Header';
+        try {
+            reporter.logProgress(`\nRunning ${invalidHeaderTestName}...`);
+            const invalidHeaderSuccess = await invalidHeader(targetHost, targetPort, options.useTls, { rejectUnauthorized: false });
+
+            reporter.addTestCase({
+                name: invalidHeaderTestName,
+                category: 'CVE Fuzz',
+                success: invalidHeaderSuccess,
+                expectedOutcome: 'TARGET_BEHAVIOR_AFFECTED',
+                actualOutcome: 'UNKNOWN (Requires target monitoring)',
+                details: `Sent various invalid headers.`
+            });
+
+            if (!invalidHeaderSuccess) {
+                reporter.addAnomaly({
+                    type: 'CVE_ATTACK_FAILED_CLIENT_SIDE',
+                    testName: invalidHeaderTestName,
+                    description: 'The Invalid Header attack did not complete successfully from the client perspective.'
+                });
+            }
+        }
+        catch (e) {
+            reporter.addCrash({
+                type: 'FUZZER_CRASH',
+                testName: invalidHeaderTestName,
+                error: e,
+                target: 'fuzzer-client',
+                error_message: e.message
+            });
+            reporter.logProgress(`[ERROR] ${invalidHeaderTestName} failed: ${e.message}`);
+        }
+
+        // Invalid Frame Size
+        const invalidFrameSizeTestName = 'Invalid Frame Size';
+        try {
+            reporter.logProgress(`\nRunning ${invalidFrameSizeTestName}...`);
+            const invalidFrameSizeSuccess = await invalidFrameSize(targetHost, targetPort, options.useTls, { rejectUnauthorized: false });
+
+            reporter.addTestCase({
+                name: invalidFrameSizeTestName,
+                category: 'CVE Fuzz',
+                success: invalidFrameSizeSuccess,
+                expectedOutcome: 'TARGET_BEHAVIOR_AFFECTED',
+                actualOutcome: 'UNKNOWN (Requires target monitoring)',
+                details: `Sent frames with invalid sizes.`
+            });
+
+            if (!invalidFrameSizeSuccess) {
+                reporter.addAnomaly({
+                    type: 'CVE_ATTACK_FAILED_CLIENT_SIDE',
+                    testName: invalidFrameSizeTestName,
+                    description: 'The Invalid Frame Size attack did not complete successfully from the client perspective.'
+                });
+            }
+        }
+        catch (e) {
+            reporter.addCrash({
+                type: 'FUZZER_CRASH',
+                testName: invalidFrameSizeTestName,
+                error: e,
+                target: 'fuzzer-client',
+                error_message: e.message
+            });
+            reporter.logProgress(`[ERROR] ${invalidFrameSizeTestName} failed: ${e.message}`);
+        }
+
+        // Padding Fuzz
+        const paddingFuzzTestName = 'Padding Fuzz';
+        try {
+            reporter.logProgress(`\nRunning ${paddingFuzzTestName}...`);
+            const paddingFuzzSuccess = await paddingFuzz(targetHost, targetPort, options.useTls, { rejectUnauthorized: false });
+
+            reporter.addTestCase({
+                name: paddingFuzzTestName,
+                category: 'CVE Fuzz',
+                success: paddingFuzzSuccess,
+                expectedOutcome: 'TARGET_BEHAVIOR_AFFECTED',
+                actualOutcome: 'UNKNOWN (Requires target monitoring)',
+                details: `Sent frames with invalid padding.`
+            });
+
+            if (!paddingFuzzSuccess) {
+                reporter.addAnomaly({
+                    type: 'CVE_ATTACK_FAILED_CLIENT_SIDE',
+                    testName: paddingFuzzTestName,
+                    description: 'The Padding Fuzz attack did not complete successfully from the client perspective.'
+                });
+            }
+        }
+        catch (e) {
+            reporter.addCrash({
+                type: 'FUZZER_CRASH',
+                testName: paddingFuzzTestName,
+                error: e,
+                target: 'fuzzer-client',
+                error_message: e.message
+            });
+            reporter.logProgress(`[ERROR] ${paddingFuzzTestName} failed: ${e.message}`);
+        }
+
+        // Priority Fuzz
+        const priorityFuzzTestName = 'Priority Fuzz';
+        try {
+            reporter.logProgress(`\nRunning ${priorityFuzzTestName}...`);
+            const priorityFuzzSuccess = await priorityFuzz(targetHost, targetPort, options.useTls, { rejectUnauthorized: false });
+
+            reporter.addTestCase({
+                name: priorityFuzzTestName,
+                category: 'CVE Fuzz',
+                success: priorityFuzzSuccess,
+                expectedOutcome: 'TARGET_BEHAVIOR_AFFECTED',
+                actualOutcome: 'UNKNOWN (Requires target monitoring)',
+                details: `Sent PRIORITY frames with invalid priority information.`
+            });
+
+            if (!priorityFuzzSuccess) {
+                reporter.addAnomaly({
+                    type: 'CVE_ATTACK_FAILED_CLIENT_SIDE',
+                    testName: priorityFuzzTestName,
+                    description: 'The Priority Fuzz attack did not complete successfully from the client perspective.'
+                });
+            }
+        }
+        catch (e) {
+            reporter.addCrash({
+                type: 'FUZZER_CRASH',
+                testName: priorityFuzzTestName,
+                error: e,
+                target: 'fuzzer-client',
+                error_message: e.message
+            });
+            reporter.logProgress(`[ERROR] ${priorityFuzzTestName} failed: ${e.message}`);
+        }
+
+        // Flow Control Fuzz
+        const flowControlFuzzTestName = 'Flow Control Fuzz';
+        try {
+            reporter.logProgress(`\nRunning ${flowControlFuzzTestName}...`);
+            const flowControlFuzzSuccess = await flowControlFuzz(targetHost, targetPort, options.useTls, { rejectUnauthorized: false });
+            
+            reporter.addTestCase({
+                name: flowControlFuzzTestName,
+                category: 'CVE Fuzz',
+                success: flowControlFuzzSuccess,
+                expectedOutcome: 'TARGET_BEHAVIOR_AFFECTED',
+                actualOutcome: 'UNKNOWN (Requires target monitoring)',
+                details: `Attempted to violate flow control.`
+            });
+
+            if (!flowControlFuzzSuccess) {
+                reporter.addAnomaly({
+                    type: 'CVE_ATTACK_FAILED_CLIENT_SIDE',
+                    testName: flowControlFuzzTestName,
+                    description: 'The Flow Control Fuzz attack did not complete successfully from the client perspective.'
+                });
+            }
+        }
+        catch (e) {
+            reporter.addCrash({
+                type: 'FUZZER_CRASH',
+                testName: flowControlFuzzTestName,
+                error: e,
+                target: 'fuzzer-client',
+                error_message: e.message
+            });
+            reporter.logProgress(`[ERROR] ${flowControlFuzzTestName} failed: ${e.message}`);
+        }
     }
 
     // --- General Frame Fuzzing ---
@@ -435,7 +641,7 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
         const generalFuzzTestName = 'Random Frame Mutation Fuzzing';
         reporter.logProgress(`\nRunning ${generalFuzzTestName}...`);
         // Pass the custom logger to HTTP2Client
-        const client = new HTTP2Client(targetHost, targetPort, { rawFuzzingMode: true, tls: { rejectUnauthorized: false } }, customLogger);
+        const client = new HTTP2Client(targetHost, targetPort, { rawFuzzingMode: true, useTls: options.useTls, tls: { rejectUnauthorized: false } });
         let fuzzingSuccess = true;
         try {
             await client.connect();
@@ -478,7 +684,7 @@ async function runFuzzingCampaign(targetHost, targetPort, options, externalRepor
                 reporter.addTestCase({
                     name: testCaseName,
                     category: 'General Fuzz',
-                    success: currentClientSuccess, // Client-side success of sending frame
+                    success: currentClientSuccess, // Client-side-success of sending frame
                     expectedOutcome: 'TARGET_STABLE', // Expect target to remain stable
                     actualOutcome: currentClientSuccess ? 'UNKNOWN (Requires target monitoring)' : 'CLIENT_ERROR_DURING_SEND',
                     details: `Fuzzed PING frame sent.`
@@ -519,11 +725,16 @@ if (require.main === module) {
                         describe: 'Port to listen on',
                         default: 8443,
                         type: 'number'
+                    })
+                    .option('no-tls', {
+                        type: 'boolean',
+                        default: false,
+                        description: 'Use cleartext HTTP/2 (h2c) instead of TLS.'
                     });
             },
             async (argv) => {
                 // Pass customLogger to HTTP2Server
-                const server = new HTTP2Server(argv.port, {}, { log: console.log, error: console.error });
+                const server = new HTTP2Server(argv.port, { useTls: !argv.noTls }, { log: console.log, error: console.error });
                 console.log(`Starting HTTP/2 fuzzer server on port ${argv.port}...`);
                 await server.start();
                 // Keep server running indefinitely
@@ -569,7 +780,7 @@ if (require.main === module) {
                     .option('cve-fuzz', {
                         alias: 'c',
                         type: 'boolean',
-                        default: false,
+                        default: true,
                         description: 'Run known HTTP/2 CVE fuzzing scenarios (e.g., Rapid Reset, Continuation Flood).'
                     })
                     .option('general-fuzz', {
@@ -608,6 +819,11 @@ if (require.main === module) {
                         default: 1000,
                         description: 'Number of empty DATA frames for Empty Frames Flood.'
                     })
+                    .option('no-tls', {
+                        type: 'boolean',
+                        default: false,
+                        description: 'Use cleartext HTTP/2 (h2c) instead of TLS.'
+                    })
                     .option('output-json', {
                         type: 'boolean',
                         hidden: true, // Hide this from help output for regular CLI users
@@ -633,6 +849,7 @@ if (require.main === module) {
                     settingsFloodCount: argv.settingsFloodCount,
                     pingFloodCount: argv.pingFloodCount,
                     emptyFramesFloodCount: argv.emptyFramesFloodCount,
+                    useTls: !argv.noTls,
                     outputJson: argv.outputJson
                 });
             }
